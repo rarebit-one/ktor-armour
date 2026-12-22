@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`armour-ktor`**: the `Armour` plugin now keeps a 429's `Retry-After` (delay-seconds) as `ApiError.RateLimited.retryAfterSeconds`, so its `RetryPolicy` waits for the server's back-off instead of the fixed schedule. The plugin now parses error responses with core's `toApiErrorOrNull`, the same parser `safeApiCall` uses.
+
 ## [0.5.0] - 2026-05-19
 
 ### Changed
