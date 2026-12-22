@@ -19,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ArmourPluginTest {
@@ -68,6 +69,65 @@ class ArmourPluginTest {
 
         val error = assertFailsWith<ApiError.Server> { client.get("/broken") }
         assertEquals(500, error.statusCode)
+    }
+
+    @Test
+    fun converts_429_to_RateLimited_with_Retry_After() = runTest {
+        val client = createClient(retryPolicy = null) { _ ->
+            respond(
+                """{"error":{"code":"slow_down","message":"Slow down"}}""",
+                HttpStatusCode.TooManyRequests,
+                rateLimitHeaders("60"),
+            )
+        }
+
+        val error = assertFailsWith<ApiError.RateLimited> { client.get("/busy") }
+        assertEquals(60, error.retryAfterSeconds)
+        assertEquals("slow_down", error.code)
+        assertEquals("Slow down", error.message)
+    }
+
+    @Test
+    fun converts_429_without_Retry_After_to_RateLimited_without_hint() = runTest {
+        val client = createClient(retryPolicy = null) { _ ->
+            respond("", HttpStatusCode.TooManyRequests)
+        }
+
+        val error = assertFailsWith<ApiError.RateLimited> { client.get("/busy") }
+        assertNull(error.retryAfterSeconds)
+        assertEquals("Too many requests. Please wait and try again.", error.message)
+    }
+
+    @Test
+    fun ignores_a_Retry_After_that_is_not_delay_seconds() = runTest {
+        for (value in listOf("soon", "Wed, 21 Oct 2026 07:28:00 GMT", "1.5")) {
+            val client = createClient(retryPolicy = null) { _ ->
+                respond("", HttpStatusCode.TooManyRequests, rateLimitHeaders(value))
+            }
+
+            val error = assertFailsWith<ApiError.RateLimited> { client.get("/busy") }
+            assertNull(error.retryAfterSeconds, "Retry-After: $value")
+        }
+    }
+
+    @Test
+    fun waits_for_Retry_After_before_retrying_a_429() = runTest {
+        var attempts = 0
+        val client = createClient(
+            retryPolicy = RetryPolicy(maxRetries = 1, initialDelayMs = 1, maxDelayMs = 10, jitter = false),
+        ) { _ ->
+            attempts++
+            if (attempts == 1) {
+                respond("", HttpStatusCode.TooManyRequests, rateLimitHeaders("2"))
+            } else {
+                respond("""{"ok":true}""", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+
+        val response = client.get("/busy")
+        assertEquals(200, response.status.value)
+        assertEquals(2, attempts)
+        assertEquals(2_000, testScheduler.currentTime)
     }
 
     @Test
@@ -171,6 +231,11 @@ class ArmourPluginTest {
         assertEquals(2, breadcrumbs.size)
         assertTrue(breadcrumbs.all { it.contains("Retrying") })
     }
+
+    private fun rateLimitHeaders(retryAfter: String) = headersOf(
+        HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+        HttpHeaders.RetryAfter to listOf(retryAfter),
+    )
 
     private fun createClient(
         retryPolicy: RetryPolicy? = null,

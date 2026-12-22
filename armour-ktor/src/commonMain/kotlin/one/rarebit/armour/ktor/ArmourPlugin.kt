@@ -3,12 +3,9 @@ package one.rarebit.armour.ktor
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.api.Send
 import io.ktor.client.plugins.api.createClientPlugin
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
 import one.rarebit.armour.core.ApiError
-import one.rarebit.armour.core.ApiErrorBody
-import one.rarebit.armour.core.ApiErrorResponse
+import one.rarebit.armour.core.toApiErrorOrNull
 import one.rarebit.armour.reporting.ErrorReporter
 import one.rarebit.armour.reporting.NoOpReporter
 import one.rarebit.armour.retry.RetryPolicy
@@ -65,10 +62,9 @@ val Armour = createClientPlugin("Armour", ::ArmourConfig) {
                 }
 
                 val call = proceed(request)
-                val response = call.response
+                val apiError = call.response.toApiErrorOrNull(json)
 
-                if (!response.status.isSuccess()) {
-                    val apiError = parseApiError(response.status.value, response.bodyAsText(), json)
+                if (apiError != null) {
                     if (apiError.statusCode !in suppressedStatusCodes) {
                         reporter.report(apiError, mapOf("url" to request.url.toString()))
                     }
@@ -79,10 +75,9 @@ val Armour = createClientPlugin("Armour", ::ArmourConfig) {
             }
         } else {
             val call = proceed(request)
-            val response = call.response
+            val apiError = call.response.toApiErrorOrNull(json)
 
-            if (!response.status.isSuccess()) {
-                val apiError = parseApiError(response.status.value, response.bodyAsText(), json)
+            if (apiError != null) {
                 if (apiError.statusCode !in suppressedStatusCodes) {
                     reporter.report(apiError, mapOf("url" to request.url.toString()))
                 }
@@ -93,27 +88,5 @@ val Armour = createClientPlugin("Armour", ::ArmourConfig) {
         }
 
         call
-    }
-}
-
-private fun parseApiError(statusCode: Int, bodyText: String, json: Json): ApiError {
-    val errorBody: ApiErrorBody? = try {
-        json.decodeFromString<ApiErrorResponse>(bodyText).error
-    } catch (_: Exception) {
-        null
-    }
-
-    return when (statusCode) {
-        429 -> ApiError.RateLimited(
-            code = errorBody?.code,
-            message = errorBody?.message ?: "Too many requests. Please wait and try again.",
-            details = errorBody?.details,
-        )
-        else -> ApiError.fromStatus(
-            statusCode = statusCode,
-            code = errorBody?.code,
-            message = errorBody?.message,
-            details = errorBody?.details,
-        )
     }
 }
